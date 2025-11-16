@@ -1,0 +1,562 @@
+<!doctype html>
+<html lang="ar">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>The Killer Roxy — 2D Stealth Game</title>
+<style>
+  :root{--bg:#0b0b0f;--ui:#111218;--accent:#e84545;--ok:#ffd166;--muted:#9aa0a6}
+  html,body{height:100%;margin:0;font-family:Arial, Helvetica, sans-serif;background:var(--bg);color:#fff}
+  #game-wrap{position:relative;height:100vh;overflow:hidden}
+  canvas{display:block;background:#0f1220;width:100%;height:100%}
+  
+  /* HUD STYLES */
+  #hud{position:absolute;left:10px;top:10px;right:10px;z-index:5;background:rgba(0,0,0,0.4);padding:8px 15px;border-radius:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;}
+  #hud > div{margin:4px 10px;font-size:14px}
+  
+  /* INVENTORY STYLES */
+  #inventory{display:flex;align-items:center;}
+  .slot{width:36px;height:36px;border:1px solid #333;margin:0 2px;display:flex;align-items:center;justify-content:center;background:#0b0b0f;border-radius:4px;cursor:pointer;font-size:20px}
+  
+  /* MESSAGE BOX */
+  #msg{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:6;background:rgba(0,0,0,0.85);border:2px solid var(--accent);padding:20px;border-radius:10px;display:none;min-width:250px;text-align:center;}
+  
+  /* CONTROLS */
+  #controls{position:absolute;left:10px;bottom:10px;z-index:5;display:none;} /* Hidden by default now */
+  .btn{background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.06);padding:10px;border-radius:8px;color:#fff;margin:6px;font-size:16px}
+  
+  /* Touch Controls Styles */
+  #touchpad{position:absolute;left:10px;bottom:10px;width:120px;height:120px;border-radius:12px;background:rgba(255,255,255,0.08);display:grid;grid-template-columns: repeat(3, 1fr);gap:4px;padding:4px}
+  .tbtn{background:rgba(255,255,255,0.04);border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:18px;user-select:none;}
+  #tup{grid-column: 2/3; grid-row: 1/2;}
+  #tleft{grid-column: 1/2; grid-row: 2/3;}
+  #tright{grid-column: 3/4; grid-row: 2/3;}
+  #tdown{grid-column: 2/3; grid-row: 3/4;}
+  #action{position:absolute;right:10px;bottom:10px;width:70px;height:70px;border-radius:35px;background:var(--accent);display:flex;align-items:center;justify-content:center;font-weight:bold;font-size:26px;user-select:none;}
+  
+  /* Game Area Colors (based on request) */
+  .room{fill: #343a40;} /* Darker grey floor */
+  .wall{stroke: #000; stroke-width: 8px;} /* Black walls */
+  .door{fill: #8b4513; stroke: #5d2e09; stroke-width: 2px;} /* Brown doors */
+  .hiding-spot{fill: #1f2b2b;} /* Hiding Spot */
+
+</style>
+</head>
+<body>
+<div id="game-wrap">
+  <canvas id="game"></canvas>
+
+  <div id="hud">
+    <div id="dayText">اليوم: 1 / 7</div>
+    <div id="timeText">06:00</div>
+    <div id="cluesText">الأدلة: 0 / 10 📝</div>
+    <div id="livesText">المحاولات: 10 ❤️</div>
+    <div id="inventory">
+        <div style="font-size:14px; margin-left:8px;">الشنطة (3):</div>
+        <div id="slots">
+            <div class="slot" id="s0"></div>
+            <div class="slot" id="s1"></div>
+            <div class="slot" id="s2"></div>
+        </div>
+    </div>
+  </div>
+
+  <div id="controls">
+    <button class="btn" id="interactBtn">تفاعل/اختباء (E)</button>
+    <button class="btn" id="restartBtn">إعادة لعبة</button>
+  </div>
+
+  <div id="touchpad" aria-hidden="true">
+    <div class="tbtn" id="tup">▲</div>
+    <div class="tbtn" id="tleft">◀</div>
+    <div class="tbtn" id="tright">▶</div>
+    <div class="tbtn" id="tdown">▼</div>
+  </div>
+
+  <div id="action" role="button">E</div>
+
+  <div id="msg"><div id="msgTxt"></div><div style="text-align:center;margin-top:12px"><button class="btn" id="closeMsg">حسناً</button></div></div>
+</div>
+
+<script>
+/* ---------- لعبة 2D كاملة ومحدثة في ملف واحد (The Killer Roxy) ---------- */
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+function resize(){ canvas.width = innerWidth; canvas.height = innerHeight; }
+window.addEventListener('resize', resize);
+resize();
+
+// ---------- إعداد المتغيرات العامة والثوابت الجديدة ----------
+const DAY_DURATION_SEC = 300; // 5 دقائق لليوم الواحد
+const MAX_DAY = 7;
+const TOTAL_CLUES = 10;
+const TOTAL_KEYS = 15; // المفاتيح المطلوبة لفتح باب الخروج
+
+// سرعات الحركة (المطلوبة)
+const PLAYER_SPEED_MAP_UNITS = 150; // سرعة متوسطة وثابتة
+const ENEMY_SPEED_PATROL = 160; // أسرع بشوي بسيط من اللاعب
+const ENEMY_SPEED_CHASE = 165; // زيادة سرعة المطاردة
+
+let day = 1;
+let daySec = 0;
+let lives = 10;
+let cluesCollected = 0;
+let inventory = [];
+const INVENTORY_SIZE = 3;
+let gameOver = false;
+let gameWon = false;
+let shaking = 0; // for screen shake effect
+const SAVE_KEY = 'tkroxy_save_v2';
+
+// map: تم تحديث الخريطة لتبدو أكثر واقعية مع الجدران والأبواب
+const map = {
+  width: 1200, height: 800, // Logical size
+  // Room structure definition (rectangles)
+  rooms: [
+    {name:'living', x:50,y:50,w:500,h:350, color:'#343a40'},
+    {name:'kitchen', x:560,y:50,w:390,h:250, color:'#343a40'},
+    {name:'bath_g', x:560,y:310,w:180,h:90, color:'#343a40'},
+    {name:'stairs', x:50,y:420,w:120,h:330, color:'#343a40'}, // Extended to act as hallway
+    {name:'master', x:200,y:420,w:350,h:320, color:'#343a40'},
+    {name:'roomA', x:570,y:420,w:220,h:150, color:'#343a40'},
+    {name:'roomB', x:810,y:420,w:220,h:150, color:'#343a40'},
+    {name:'hall_up', x:570,y:580,w:300,h:120, color:'#343a40'}
+  ],
+  // Door positions (as small rectangles)
+  doors: [
+    {x:550, y:200, w:10, h:40, open:true, id:'L-K'}, // Living to Kitchen
+    {x:550, y:330, w:10, h:40, open:true, id:'L-B'}, // Living to Bath_G
+    {x:170, y:150, w:10, h:40, open:true, id:'Hall-Stairs'}, // Hallway/Map entrance (for visualization)
+    {x:170, y:480, w:10, h:40, open:true, id:'Stairs-M'}, // Stairs to Master
+    {x:570, y:480, w:40, h:10, open:true, id:'Hall-A'}, // Upstairs Hall to Room A
+    {x:810, y:480, w:40, h:10, open:true, id:'Hall-B'} // Upstairs Hall to Room B
+  ],
+  // Exit Door (must be collected 15 keys)
+  exitDoor: {x: 1100, y: 700, w: 20, h: 40}
+};
+
+// scale map to canvas
+function mapToScreen(mx,my){
+  const scaleX = canvas.width / map.width, scaleY = canvas.height / map.height;
+  const sx = mx * scaleX;
+  const sy = my * scaleY;
+  return [sx,sy];
+}
+
+// player & enemy positions in map coords
+let player = {x:150,y:150, w:24, h:24, hidden:false};
+let enemy = {x:900,y:150, w:28,h:28, state:'patrol', speed:ENEMY_SPEED_PATROL, waypointIndex:0};
+
+// hiding spots (6 total, with the requested emoji)
+let hidingSpots = []; // {x,y,w,h, symbol:'🗄️'}
+
+// items arrays
+let clues = []; // {x,y,symbol:'📝', picked}
+let keys = []; // {x,y,symbol:'🗝️', id, picked}
+
+// enemy patrol waypoints (updated to cover house better)
+const patrolPoints = [
+  {x:150,y:150}, {x:400,y:150}, {x:400,y:300}, {x:600,y:300}, {x:600,y:100}, // Downstairs
+  {x:900,y:100}, {x:900,y:500}, {x:500,y:500}, {x:500,y:650}, // Upstairs
+  {x:250,y:600}, {x:900,y:600} // More upstairs
+];
+
+// input setup (similar to before, keeping the structure)
+const keysDown = {};
+window.addEventListener('keydown', e=> { keysDown[e.key.toLowerCase()] = true; if(e.key.toLowerCase()==='e') interact(); });
+window.addEventListener('keyup', e=> { keysDown[e.key.toLowerCase()] = false; });
+
+// touch controls
+document.getElementById('tup').addEventListener('touchstart', (e)=> { e.preventDefault(); keysDown['arrowup']=true; }); document.getElementById('tup').addEventListener('touchend', ()=> keysDown['arrowup']=false);
+document.getElementById('tdown').addEventListener('touchstart', (e)=> { e.preventDefault(); keysDown['arrowdown']=true; }); document.getElementById('tdown').addEventListener('touchend', ()=> keysDown['arrowdown']=false);
+document.getElementById('tleft').addEventListener('touchstart', (e)=> { e.preventDefault(); keysDown['arrowleft']=true; }); document.getElementById('tleft').addEventListener('touchend', ()=> keysDown['arrowleft']=false);
+document.getElementById('tright').addEventListener('touchstart', (e)=> { e.preventDefault(); keysDown['arrowright']=true; }); document.getElementById('tright').addEventListener('touchend', ()=> keysDown['arrowright']=false);
+document.getElementById('action').addEventListener('touchstart', ()=> interact());
+
+// buttons
+document.getElementById('interactBtn').addEventListener('click', interact);
+document.getElementById('restartBtn').addEventListener('click', ()=>{ if(confirm('تعيد اللعبة من جديد؟')) resetGame(true); });
+
+// simple msg
+function showMsg(text){
+  document.getElementById('msgTxt').innerText = text;
+  document.getElementById('msg').style.display = 'block';
+}
+document.getElementById('closeMsg').addEventListener('click', ()=> document.getElementById('msg').style.display='none');
+
+// ---------- util ----------
+function rand(min,max){ return Math.random()*(max-min)+min; }
+function placeInRoom(room){ return {x: rand(room.x+30, room.x+room.w-30), y: rand(room.y+30, room.y+room.h-30)}; }
+function distance(a,b){ return Math.hypot(a.x-b.x,a.y-b.y); }
+
+// ---------- world generation ----------
+function generateHidingSpots(){
+  hidingSpots = [];
+  // Place exactly 6 spots in 6 different rooms for better distribution
+  const roomsForHiding = [map.rooms[0], map.rooms[1], map.rooms[4], map.rooms[5], map.rooms[6], map.rooms[7]];
+  for(let r of roomsForHiding){
+    const p = placeInRoom(r);
+    hidingSpots.push({x:p.x,y:p.y,w:40,h:30, symbol:'🗄️'});
+  }
+}
+
+function generateClues(){
+  clues = [];
+  for(let i=0;i<TOTAL_CLUES;i++){
+    const room = map.rooms[Math.floor(Math.random()*map.rooms.length)];
+    const p = placeInRoom(room);
+    clues.push({x:p.x,y:p.y,w:18,h:18, picked:false, symbol:'📝'});
+  }
+}
+
+function generateKeys(){
+  keys = [];
+  for(let i=0;i<TOTAL_KEYS;i++){
+    const room = map.rooms[Math.floor(Math.random()*map.rooms.length)];
+    const p = placeInRoom(room);
+    keys.push({x:p.x,y:p.y,w:12,h:12,id:i, picked:false, symbol:'🗝️'});
+  }
+}
+
+// ---------- save/load ----------
+function saveGame(){
+  const state = {
+    day, daySec, lives, cluesCollected, inventory, player, enemy, clues, keys
+  };
+  try{ localStorage.setItem(SAVE_KEY, JSON.stringify(state)); /*console.log('saved')*/ }catch(e){}
+}
+function loadGame(){
+  const raw = localStorage.getItem(SAVE_KEY);
+  if(!raw) return false;
+  try{
+    const s = JSON.parse(raw);
+    day = s.day; daySec = s.daySec; lives = s.lives; cluesCollected = s.cluesCollected;
+    inventory = s.inventory || []; player = s.player || player; enemy = s.enemy || enemy;
+    clues = s.clues || clues; keys = s.keys || keys;
+    return true;
+  }catch(e){ return false; }
+}
+function clearSave(){ localStorage.removeItem(SAVE_KEY); }
+
+// ---------- interact (pick / hide / exit) ----------
+function interact(){
+  // 1. Try exiting first
+  const exit = map.exitDoor;
+  if(distance(player, exit) < 40){
+    const keysInInventory = inventory.filter(i => i.type === 'key').length;
+    const keysPickedCount = keys.filter(k => k.picked).length;
+    const totalKeys = keysInInventory + keysPickedCount;
+
+    if(totalKeys >= TOTAL_KEYS){
+      // Win condition met
+      doGameOver(true);
+      return;
+    } else {
+      showMsg(`باب الخروج مغلق. تحتاج لجمع كل المفاتيح. لديك الآن ${totalKeys} من ${TOTAL_KEYS} 🗝️.`);
+      return;
+    }
+  }
+
+  // 2. Try unhiding
+  if(player.hidden){
+    player.hidden = false;
+    return;
+  }
+
+  // 3. Check nearby hiding spot
+  for(let hs of hidingSpots){
+    const center = {x: hs.x, y: hs.y};
+    if(distance(player, center) < 40){
+      player.hidden = true;
+      // move player a bit into spot
+      player.x = hs.x; player.y = hs.y;
+      enemy.state = 'patrol'; // Stop chase immediately
+      shaking = 0; // Stop screen shake
+      saveGame();
+      showMsg('أنت مختبئ... ابق هادئاً 🤫');
+      return;
+    }
+  }
+
+  // 4. Pickup items near
+  // clues (auto-pick is enabled based on previous code)
+  // keys
+  for(let k of keys){
+    if(k && !k.picked && distance(player,k) < 18){
+      if(inventory.length < INVENTORY_SIZE){
+        inventory.push({type:'key', id:k.id});
+        k.picked = true; updateInventoryUI(); saveGame(); showMsg('جمعت مفتاحاً 🗝️'); return;
+      } else { showMsg('الشنطة ممتلية! لا يمكن حمل المزيد من المفاتيح.'); return; }
+    }
+  }
+}
+
+function updateInventoryUI(){
+  for(let i=0;i<3;i++){
+    const el = document.getElementById('s'+i);
+    el.innerHTML = '';
+    el.style.background = '#0b0b0f';
+    if(inventory[i]){
+      if(inventory[i].type==='key'){ el.innerText = '🗝️'; el.style.background = '#301818'; }
+    } else { el.innerText = ''; }
+  }
+}
+
+// ---------- HUD update ----------
+function updateHUD(){
+  document.getElementById('dayText').innerText = `اليوم: ${day} / ${MAX_DAY}`;
+  // Map 0..DAY_DURATION_SEC to 06:00..18:00
+  const timeRatio = daySec / DAY_DURATION_SEC;
+  let hour = 6 + Math.floor(timeRatio * 12);
+  let minute = Math.floor(((timeRatio*12) - Math.floor(timeRatio*12)) * 60);
+  if(hour >= 18) { hour = 18; minute = 0; } // Clamp max time to 18:00
+  const hh = String(hour).padStart(2,'0'), mm = String(minute).padStart(2,'0');
+  document.getElementById('timeText').innerText = `${hh}:${mm}`;
+  document.getElementById('cluesText').innerText = `الأدلة: ${cluesCollected} / ${TOTAL_CLUES} 📝`;
+  document.getElementById('livesText').innerText = `المحاولات: ${lives} ❤️`;
+}
+
+// ---------- enemy AI (updated patrol/chase logic) ----------
+function canEnemySeePlayer(){
+  if(player.hidden) return false;
+  const d = distance(player, enemy);
+  const sightDist = enemy.state === 'chase' ? 220 : 180; // Sight range depends on state
+  return d < sightDist;
+}
+
+let lastSaveCooldown = 0;
+
+function updateEnemy(dt){
+  const speed = enemy.state === 'chase' ? ENEMY_SPEED_CHASE : ENEMY_SPEED_PATROL;
+
+  // State machine transition
+  if(canEnemySeePlayer()){
+    if(enemy.state !== 'chase'){
+        enemy.state = 'chase';
+        shaking = 1; // Start screen shake
+    }
+  }
+
+  if(enemy.state === 'patrol'){
+    shaking = Math.max(0, shaking - dt*2); // Dampen shake
+    const wp = patrolPoints[enemy.waypointIndex];
+    const dirx = wp.x - enemy.x; const diry = wp.y - enemy.y;
+    const dist = Math.hypot(dirx,diry);
+    if(dist < 6){ enemy.waypointIndex = (enemy.waypointIndex+1)%patrolPoints.length; }
+    else { enemy.x += (dirx/dist) * speed * dt; enemy.y += (diry/dist) * speed * dt; }
+  } else if(enemy.state === 'chase'){
+    // Chase player
+    shaking = Math.min(1, shaking + dt*2); // Intensify shake
+    const dirx = player.x - enemy.x; const diry = player.y - enemy.y;
+    const dist = Math.hypot(dirx,diry);
+    if(dist > 0.5){
+      enemy.x += (dirx/dist) * speed * dt;
+      enemy.y += (diry/dist) * speed * dt;
+    }
+    if(dist < 18 && !player.hidden){
+      // Caught!
+      lives -= 1;
+      shaking = 0; // Stop shake
+      if(lives <= 0){ doGameOver(false); }
+      else {
+        showMsg('روكسي أمسكت بك! خسرت محاولة ❤️');
+        // Reset positions
+        player.x = 150; player.y = 150;
+        enemy.x = 900; enemy.y = 150; enemy.state='patrol';
+        updateHUD(); saveGame();
+      }
+    }
+  }
+}
+
+// ---------- game loop ----------
+let lastT = performance.now();
+function step(){
+  if(gameOver || gameWon) return;
+  const now = performance.now();
+  const dt = (now - lastT)/1000; lastT = now;
+
+  // movement
+  const speed = PLAYER_SPEED_MAP_UNITS;
+  let dx=0, dy=0;
+  if(keysDown['w']||keysDown['arrowup']) dy -= 1;
+  if(keysDown['s']||keysDown['arrowdown']) dy += 1;
+  if(keysDown['a']||keysDown['arrowleft']) dx -= 1;
+  if(keysDown['d']||keysDown['arrowright']) dx += 1;
+  if(dx !==0 || dy !==0){
+    const len = Math.hypot(dx,dy); dx/=len; dy/=len;
+    player.x += dx * speed * dt;
+    player.y += dy * speed * dt;
+    // clamp to map
+    player.x = Math.max(20, Math.min(map.width-20, player.x));
+    player.y = Math.max(20, Math.min(map.height-20, player.y));
+  }
+
+  // update day timer
+  daySec += dt;
+  if(daySec >= DAY_DURATION_SEC){
+    daySec = 0; day++; if(day > MAX_DAY) { // Reached end after day 7
+      decideEnding(); return;
+    }
+    saveGame();
+  }
+
+  // auto-pick clues (as per previous logic)
+  for(let c of clues){ if(c && !c.picked && distance(player,c) < 16){ c.picked = true; cluesCollected++; updateHUD(); saveGame(); } }
+
+  // enemy update
+  updateEnemy(dt);
+
+  // save periodic
+  lastSaveCooldown -= dt;
+  if(lastSaveCooldown <= 0){ saveGame(); lastSaveCooldown = 5; }
+
+  updateHUD();
+  draw();
+  requestAnimationFrame(step);
+}
+
+// ---------- decide ending ----------
+function decideEnding(){
+  // If player did not escape using the exit door, and the days ended
+  doGameOver(false, 'انتهت الأيام ولم تتمكن من الهرب! 💀');
+}
+
+function doGameOver(won, msg=null){
+  gameOver = true;
+  gameWon = won;
+  if(won) showMsg('نهاية سعيدة! تمكنت من الهرب وفتحت باب الخروج 🎉');
+  else showMsg(msg || 'نهاية حزينة... روكسي قتلتك 💀');
+  clearSave();
+}
+
+// ---------- render ----------
+function draw(){
+  // Screen shake logic
+  let shakeX = 0, shakeY = 0;
+  if(shaking > 0){
+    // simple random shake
+    const intensity = shaking * 10;
+    shakeX = (Math.random() - 0.5) * intensity;
+    shakeY = (Math.random() - 0.5) * intensity;
+  }
+  ctx.save();
+  ctx.translate(shakeX, shakeY);
+
+  // clear
+  ctx.fillStyle = '#343a40'; // Floor color (white-ish grey)
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+
+  const scaleX = canvas.width / map.width, scaleY = canvas.height / map.height;
+
+  // draw walls and rooms
+  for(let r of map.rooms){
+    const [sx,sy] = mapToScreen(r.x,r.y);
+    // Draw floor area (already done with clearRect, but let's re-draw for clarity)
+    // ctx.fillStyle = r.color;
+    // ctx.fillRect(sx, sy, r.w*scaleX, r.h*scaleY);
+    
+    // Draw black walls around the room
+    ctx.strokeStyle = '#000000'; // Black walls
+    ctx.lineWidth = 4 * scaleX;
+    ctx.strokeRect(sx, sy, r.w*scaleX, r.h*scaleY);
+  }
+
+  // draw doors
+  for(let d of map.doors){
+    const [sx,sy] = mapToScreen(d.x,d.y);
+    ctx.fillStyle = '#8b4513'; // Brown doors
+    ctx.fillRect(sx, sy, d.w*scaleX, d.h*scaleY);
+  }
+
+  // draw hiding spots
+  ctx.font = `${30 * Math.min(scaleX, scaleY)}px Arial`;
+  for(let hs of hidingSpots){
+    const [sx,sy] = mapToScreen(hs.x, hs.y);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(hs.symbol, sx, sy); // Draw the closet emoji
+  }
+
+  // draw clues
+  ctx.font = `${20 * Math.min(scaleX, scaleY)}px Arial`;
+  for(let c of clues){
+    if(c && !c.picked){
+      const [sx,sy] = mapToScreen(c.x,c.y);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(c.symbol, sx, sy);
+    }
+  }
+
+  // draw keys
+  ctx.font = `${24 * Math.min(scaleX, scaleY)}px Arial`;
+  for(let k of keys){
+    if(!k.picked){
+      const [sx,sy] = mapToScreen(k.x,k.y);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(k.symbol, sx, sy);
+    }
+  }
+
+  // draw enemy (Roxy)
+  const [ex,ey] = mapToScreen(enemy.x, enemy.y);
+  ctx.font = `${32 * Math.min(scaleX, scaleY)}px Arial`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('😈', ex, ey);
+
+  // draw player
+  const [px,py] = mapToScreen(player.x,player.y);
+  ctx.font = `${28 * Math.min(scaleX, scaleY)}px Arial`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  
+  if(player.hidden){
+    ctx.globalAlpha = 0.3; // Semi-transparent when hidden
+    ctx.fillText('🥴', px, py);
+    ctx.globalAlpha = 1.0;
+  } else {
+    ctx.fillText('🥴', px, py); // Player emoji
+  }
+
+  // draw exit door
+  const [dx,dy] = mapToScreen(map.exitDoor.x, map.exitDoor.y);
+  ctx.font = `${32 * Math.min(scaleX, scaleY)}px Arial`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('🚪', dx, dy);
+  
+  ctx.restore(); // Restore context (remove shake)
+}
+
+// ---------- reset / init ----------
+function resetGame(newSeeds=false){
+  gameOver = false; gameWon = false; day = 1; daySec = 0; lives = 10; cluesCollected = 0; inventory=[]; player.hidden=false; player.x=150; player.y=150; enemy.x=900; enemy.y=150; enemy.state='patrol'; enemy.speed=ENEMY_SPEED_PATROL; shaking=0;
+  if(newSeeds){ generateHidingSpots(); generateClues(); generateKeys(); }
+  updateInventoryUI(); updateHUD(); saveGame();
+}
+
+// initial generation
+generateHidingSpots();
+generateClues();
+generateKeys();
+updateInventoryUI();
+updateHUD();
+loadGame(); // load state if available
+updateInventoryUI(); updateHUD();
+
+lastT = performance.now();
+requestAnimationFrame(step);
+
+// save on unload
+window.addEventListener('beforeunload', saveGame);
+
+// small instruction on load
+setTimeout(()=> showMsg('مرحباً في The Killer Roxy. تحرك للبحث عن الأدلة والمفاتيح 🗝️. اضغط E للتفاعل/الاختباء في الدولاب 🗄️.'), 500);
+
+</script>
+
+
+<footer style="text-align:center; padding:10px; margin-top:20px; font-size:14px; color:#aaa;">
+    © 2025 The Killer Roxy — nero98
+</footer>
+</body>
+</html>
